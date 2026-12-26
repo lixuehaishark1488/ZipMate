@@ -26,13 +26,16 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
     QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from core import FORMAT_SUFFIXES, compress, extract_archive, is_archive
+from core import FORMAT_SUFFIXES, compress, extract_archive, is_archive, tool_status
 from core.splitter import merge_volumes
 from core.registry import (
     RegistryError,
@@ -49,6 +52,8 @@ QFrame#drop:hover { background: #EEF4FF; border-color: #2563EB; }
 QLabel#title { font-size: 20px; font-weight: 700; color: #0F172A; }
 QLabel#subtitle { color: #64748B; font-size: 12px; }
 QLabel#section { font-weight: 600; color: #334155; }
+QLabel#hint_ok { color: #15803D; font-size: 12px; }
+QLabel#hint_warn { color: #B45309; font-size: 12px; }
 QTabWidget::pane { border: none; }
 QTabBar::tab { background: transparent; padding: 9px 22px; color: #64748B; font-weight: 600; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: #2563EB; border-bottom-color: #2563EB; }
@@ -63,6 +68,9 @@ QLineEdit:focus, QComboBox:focus, QListWidget:focus { border-color: #2563EB; }
 QProgressBar { background: #E2E8F0; border: none; border-radius: 6px; height: 10px; text-align: center; }
 QProgressBar::chunk { background: #2563EB; border-radius: 6px; }
 QListWidget::item { padding: 5px 6px; border-bottom: 1px solid #F1F5F9; }
+QScrollArea { background: transparent; border: none; }
+QSplitter::handle { background: transparent; height: 8px; }
+QSplitter::handle:hover { background: #BFDBFE; border-radius: 4px; }
 """
 
 
@@ -102,10 +110,13 @@ class DropArea(QFrame):
         layout.setContentsMargins(14, 12, 14, 12)
         self.hint = QLabel("把文件或文件夹拖到这里，或点击下方按钮添加")
         self.hint.setAlignment(Qt.AlignCenter)
-        self.hint.setStyleSheet("color: #475569; padding: 8px;")
+        self.hint.setWordWrap(True)
+        self.hint.setStyleSheet("color: #475569; padding: 4px;")
         layout.addWidget(self.hint)
         self.list = QListWidget()
-        self.list.setMinimumHeight(110)
+        self.list.setMinimumHeight(40)
+        self.list.setMaximumHeight(110)
+        self.list.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.list.setSelectionMode(QListWidget.ExtendedSelection if multi else QListWidget.SingleSelection)
         layout.addWidget(self.list)
 
@@ -137,7 +148,8 @@ class MainWindow(QMainWindow):
     def __init__(self, initial_path: str | None = None):
         super().__init__()
         self.setWindowTitle("ZipMate · 压缩解压缩")
-        self.resize(800, 660)
+        self.resize(820, 680)
+        self.setMinimumSize(400, 300)
         self.setStyleSheet(STYLE)
         self._worker: Worker | None = None
         self._build_ui()
@@ -145,6 +157,17 @@ class MainWindow(QMainWindow):
             self._apply_context_path(initial_path)
 
     # ---------- 界面构建 ----------
+    @staticmethod
+    def _scrollable(widget: QWidget) -> QScrollArea:
+        """把页签内容包进可滚动区域，窗口缩小时由滚动条承接而不撑大最小高度。"""
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setMinimumHeight(50)
+        area.setWidget(widget)
+        return area
+
     def _build_ui(self) -> None:
         root = QWidget()
         self.setCentralWidget(root)
@@ -156,43 +179,57 @@ class MainWindow(QMainWindow):
         header.setSpacing(2)
         self.title = QLabel("ZipMate 压缩解压缩")
         self.title.setObjectName("title")
-        subtitle = QLabel("支持 ZIP / TAR / GZ / BZ2 · AES-256 加密 · 分卷压缩 · 拖拽操作")
+        subtitle = QLabel("ZIP 压缩 · 多格式解压（含 RAR）· AES-256 加密 · 分卷 · 拖拽操作")
         subtitle.setObjectName("subtitle")
         header.addWidget(self.title)
         header.addWidget(subtitle)
         main.addLayout(header)
 
         self.tabs = QTabWidget()
+        self.tabs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.tab_compress = QWidget()
         self.tab_extract = QWidget()
         self.tab_merge = QWidget()
-        self.tabs.addTab(self.tab_compress, "压缩")
-        self.tabs.addTab(self.tab_extract, "解压")
-        self.tabs.addTab(self.tab_merge, "合并分卷")
-        main.addWidget(self.tabs, stretch=1)
+        self.tabs.addTab(self._scrollable(self.tab_compress), "压缩")
+        self.tabs.addTab(self._scrollable(self.tab_extract), "解压")
+        self.tabs.addTab(self._scrollable(self.tab_merge), "合并分卷")
 
         self._build_compress_tab()
         self._build_extract_tab()
         self._build_merge_tab()
 
-        # 进度与日志
+        # 进度与日志：与上方标签页放入垂直分隔器，可自由拖动调整上下区域
         card = QFrame()
         card.setObjectName("card")
+        card.setMinimumHeight(56)
+        card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(14, 12, 14, 12)
-        card_layout.setSpacing(8)
+        card_layout.setContentsMargins(14, 10, 14, 10)
+        card_layout.setSpacing(6)
         self.progress = QProgressBar()
+        self.progress.setFixedHeight(10)
         self.progress.setValue(0)
         self.status = QLabel("就绪")
         self.status.setStyleSheet("color: #64748B;")
         self.log = QTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(88)
+        self.log.setMinimumHeight(24)
         self.log.setPlaceholderText("操作日志将显示在这里")
         card_layout.addWidget(self.progress)
         card_layout.addWidget(self.status)
-        card_layout.addWidget(self.log)
-        main.addWidget(card)
+        card_layout.addWidget(self.log, stretch=1)
+
+        self.splitter = QSplitter(Qt.Vertical)
+        self.splitter.setHandleWidth(8)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.tabs)
+        self.splitter.addWidget(card)
+        self.splitter.setCollapsible(0, False)
+        self.splitter.setCollapsible(1, True)
+        self.splitter.setStretchFactor(0, 4)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([430, 130])
+        main.addWidget(self.splitter, stretch=1)
 
         # 底部操作栏
         footer = QHBoxLayout()
@@ -207,6 +244,19 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.btn_run)
         main.addLayout(footer)
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        self._refresh_tool_hints()
+
+    def _refresh_tool_hints(self) -> None:
+        """根据本机可用的外部工具，显示 RAR 解压支持状态。"""
+        status = tool_status()
+        if status["extractor"]:
+            self.lbl_extract_hint.setText(f"RAR 解压工具：{Path(status['extractor']).name}（支持 RAR4 / RAR5）")
+            self.lbl_extract_hint.setObjectName("hint_ok")
+        else:
+            self.lbl_extract_hint.setText("解压 RAR 需安装 7-Zip、WinRAR 或 unar（Windows 建议免费 7-Zip）")
+            self.lbl_extract_hint.setObjectName("hint_warn")
+        self.lbl_extract_hint.style().unpolish(self.lbl_extract_hint)
+        self.lbl_extract_hint.style().polish(self.lbl_extract_hint)
 
     def _file_row(self, drop: DropArea) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -235,7 +285,8 @@ class MainWindow(QMainWindow):
         grid.setSpacing(10)
         grid.addWidget(QLabel("压缩格式"), 0, 0)
         self.cmb_fmt = QComboBox()
-        self.cmb_fmt.addItems(["ZIP (.zip)", "TAR (.tar)", "TAR.GZ (.tar.gz)", "TAR.BZ2 (.tar.bz2)"])
+        self.cmb_fmt.addItems(["ZIP (.zip)"])
+        self.cmb_fmt.setEnabled(False)  # 压缩固定使用 ZIP，解压页支持多格式
         grid.addWidget(self.cmb_fmt, 0, 1)
         grid.addWidget(QLabel("压缩级别"), 0, 2)
         self.cmb_level = QComboBox()
@@ -246,7 +297,7 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel("密码（可选）"), 1, 0)
         self.edit_pwd = QLineEdit()
         self.edit_pwd.setEchoMode(QLineEdit.Password)
-        self.edit_pwd.setPlaceholderText("仅 ZIP 支持，AES-256 加密")
+        self.edit_pwd.setPlaceholderText("可选，ZIP AES-256 加密")
         grid.addWidget(self.edit_pwd, 1, 1)
         self.chk_show_pwd = QCheckBox("显示")
         self.chk_show_pwd.toggled.connect(
@@ -284,7 +335,7 @@ class MainWindow(QMainWindow):
         grid.addWidget(QLabel("解压密码"), 0, 0)
         self.edit_pwd_extract = QLineEdit()
         self.edit_pwd_extract.setEchoMode(QLineEdit.Password)
-        self.edit_pwd_extract.setPlaceholderText("无密码留空；支持 AES-256 与 ZipCrypto")
+        self.edit_pwd_extract.setPlaceholderText("无密码留空；支持 AES-256、ZipCrypto 与 RAR 密码")
         grid.addWidget(self.edit_pwd_extract, 0, 1)
         self.chk_show_pwd_extract = QCheckBox("显示")
         self.chk_show_pwd_extract.toggled.connect(
@@ -292,6 +343,10 @@ class MainWindow(QMainWindow):
         )
         grid.addWidget(self.chk_show_pwd_extract, 0, 2)
         layout.addLayout(grid)
+
+        self.lbl_extract_hint = QLabel("")
+        self.lbl_extract_hint.setWordWrap(True)
+        layout.addWidget(self.lbl_extract_hint)
 
         out_row = QHBoxLayout()
         out_row.addWidget(QLabel("目标目录"))
@@ -361,7 +416,7 @@ class MainWindow(QMainWindow):
             self.edit_out_merge.setText(path)
 
     def _current_fmt(self) -> str:
-        return ["zip", "tar", "tar.gz", "tar.bz2"][self.cmb_fmt.currentIndex()]
+        return "zip"
 
     def _log(self, text: str) -> None:
         self.log.append(text)
@@ -397,7 +452,7 @@ class MainWindow(QMainWindow):
             raise ValueError("请先添加要压缩的文件或文件夹")
         fmt = self._current_fmt()
         password = self.edit_pwd.text() or None
-        if password and fmt != "zip":
+        if password and fmt not in ("zip", "rar"):
             reply = QMessageBox.question(
                 self,
                 "格式不支持加密",
@@ -446,7 +501,8 @@ class MainWindow(QMainWindow):
         if not dest:
             import re
             m = re.match(r"^(.+)\.\d{3}$", archive.name)
-            stem = Path(m.group(1)).stem if m else archive.stem
+            part = re.match(r"^(.+)\.part\d+\.rar$", archive.name, re.IGNORECASE)
+            stem = Path(part.group(1)).stem if part else (Path(m.group(1)).stem if m else archive.stem)
             dest = str(archive.parent / stem)
         self._log(f"[解压] {archive.name} → {dest}")
         self._run_worker(

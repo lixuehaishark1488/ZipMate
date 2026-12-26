@@ -38,8 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--extract", metavar="ARCHIVE", help="命令行解压：压缩包或分卷首卷")
     parser.add_argument("--merge", metavar="VOLUME", help="命令行合并分卷：任一分卷路径")
     parser.add_argument("--out", metavar="PATH", help="输出文件或目标目录")
-    parser.add_argument("--fmt", default="zip", choices=["zip", "tar", "tar.gz", "tar.bz2"], help="压缩格式")
-    parser.add_argument("--password", default=None, help="密码（仅 ZIP 压缩支持加密）")
+    parser.add_argument("--fmt", default="zip", choices=["zip"], help="压缩格式（固定 ZIP）")
+    parser.add_argument("--password", default=None, help="密码（ZIP AES-256 加密）")
+    parser.add_argument("--tools", action="store_true", help="显示本机 RAR 解压工具探测结果")
     parser.add_argument("--level", type=int, default=6, help="压缩级别 0~9，默认 6")
     parser.add_argument("--volume-mb", type=float, default=None, help="分卷大小（MB）")
     parser.add_argument("--install-menu", action="store_true", help="安装 Windows 右键菜单")
@@ -51,6 +52,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     try:
+        if args.tools:
+            from core import tool_status
+            status = tool_status()
+            print(f"RAR 解压工具 (7-Zip/unrar/unar): {status['extractor'] or '未检测到'}")
+            return 0
         if args.install_menu:
             install_context_menu()
             print("已安装 ZipMate 右键菜单")

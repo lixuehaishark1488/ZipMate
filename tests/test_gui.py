@@ -62,3 +62,21 @@ def test_gui_compress_and_extract_worker(qapp, tmp_path: Path, monkeypatch: pyte
     wait_done()
     assert (dest / "资料.txt").read_text(encoding="utf-8") == "GUI 线程测试内容"
     window.close()
+
+
+def test_window_vertical_resize_and_splitter(qapp) -> None:
+    """窗口可缩至较小高度，且上下分区可通过分隔器调整。"""
+    window = MainWindow()
+    window.show()
+    qapp.processEvents()
+    assert window.minimumHeight() <= 300
+
+    window.resize(420, 320)
+    qapp.processEvents()
+    before = window.splitter.sizes()
+    window.splitter.setSizes([160, 90])
+    qapp.processEvents()
+    after = window.splitter.sizes()
+    assert after != before
+    assert window.cmb_fmt.count() == 1  # 压缩格式固定 ZIP
+    window.close()

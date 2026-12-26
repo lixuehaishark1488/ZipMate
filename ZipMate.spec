@@ -10,6 +10,7 @@ a = Analysis(
         'core.archive',
         'core.splitter',
         'core.registry',
+        'core.external',
         'ui.main_window',
         'pyzipper',
         'pyzipper.zipfile_aes',

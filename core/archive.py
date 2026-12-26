@@ -20,6 +20,7 @@ from typing import Callable, Sequence
 import pyzipper
 
 from .splitter import split_file, merge_volumes, collect_volumes, SplitError
+from .external import ExternalToolError, extract_rar, tool_status
 
 ProgressCallback = Callable[[float, str], None]
 
@@ -32,7 +33,7 @@ FORMAT_SUFFIXES = {
 
 # 按后缀长度降序匹配，保证 .tar.gz 不会先被识别成 .gz
 EXTRACT_SUFFIXES = sorted(
-    (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz"),
+    (".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz", ".rar"),
     key=len,
     reverse=True,
 )
@@ -380,6 +381,11 @@ def extract_archive(
             return _extract_zip(actual, dest, password, progress, offset, scale)
         if fmt in ("tar", "tar.gz", "tar.bz2"):
             return _extract_tar(actual, dest, progress, offset, scale)
+        if fmt == "rar":
+            try:
+                return extract_rar(actual, dest, password, progress)
+            except ExternalToolError as exc:
+                raise ArchiveError(str(exc)) from exc
         raise ArchiveError(f"不支持的压缩包格式：{actual.name}")
     except SplitError as exc:
         raise ArchiveError(str(exc)) from exc
